@@ -1,0 +1,43 @@
+name: PhotoUpdater
+options:
+  bundleIdPrefix: com.symplany
+  createIntermediateGroups: true
+  deploymentTarget:
+    macOS: "15.0"
+
+targets:
+  PhotoUpdater:
+    type: application
+    platform: macOS
+    sources:
+      - PhotoUpdater
+    info:
+      path: PhotoUpdater/Info.plist
+      properties:
+        CFBundleDisplayName: Photo Updater
+        LSApplicationCategoryType: public.app-category.photography
+        NSPhotoLibraryUsageDescription: >-
+          Photo Updater applies your Lightroom-edited versions onto the matching
+          photos already in your library, so favorites, albums, and shared-library
+          state are preserved.
+    entitlements:
+      path: PhotoUpdater/PhotoUpdater.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.personal-information.photos-library: true
+        com.apple.security.files.user-selected.read-only: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.symplany.PhotoUpdater
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        MACOSX_DEPLOYMENT_TARGET: "15.0"
+
+schemes:
+  PhotoUpdater:
+    build:
+      targets:
+        PhotoUpdater: all
+    run:
+      config: Debug
