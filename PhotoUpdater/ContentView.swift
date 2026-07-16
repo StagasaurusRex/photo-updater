@@ -252,37 +252,34 @@ private struct UnmatchedRow: View {
 
 private struct ReviewPane: View {
     let match: Match?
-    @State private var showingNew = true
+    @State private var wipeFraction: CGFloat = 0.5
     @State private var newImage: NSImage?
     @State private var currentImage: NSImage?
 
     var body: some View {
         if let match {
             VStack(spacing: 12) {
-                Picker("Version", selection: $showingNew) {
-                    Text("Current in Library").tag(false)
-                    Text("New Edit").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: 340)
-                .padding(.top, 12)
-
                 ZStack {
                     Color(nsColor: .underPageBackgroundColor)
-                    if let image = showingNew ? newImage : currentImage {
-                        Image(nsImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(8)
+                    if let currentImage, let newImage {
+                        BeforeAfterWipe(
+                            currentImage: currentImage,
+                            newImage: newImage,
+                            fraction: $wipeFraction
+                        )
+                        .padding(8)
+                        .overlay(alignment: .topLeading) {
+                            versionChip("Current in Library")
+                        }
+                        .overlay(alignment: .topTrailing) {
+                            versionChip("New Edit")
+                        }
                     } else {
                         ProgressView()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture { showingNew.toggle() }
-                .help("Click the image to flip between the current photo and the new edit")
+                .help("Drag the divider to wipe between the current photo (left) and the new edit (right)")
 
                 infoBar(for: match)
                     .padding(.horizontal, 16)
@@ -303,14 +300,23 @@ private struct ReviewPane: View {
         }
     }
 
+    private func versionChip(_ title: String) -> some View {
+        Text(title)
+            .font(.caption)
+            .fontWeight(.medium)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(16)
+    }
+
     private func infoBar(for match: Match) -> some View {
         HStack(spacing: 20) {
             versionInfo(
                 title: "Current in Library",
                 name: match.assetFilename,
                 dimensions: match.assetDimensionsText,
-                size: match.assetFileSize,
-                isActive: !showingNew
+                size: match.assetFileSize
             )
             Image(systemName: "arrow.right")
                 .foregroundStyle(.secondary)
@@ -318,21 +324,19 @@ private struct ReviewPane: View {
                 title: "New Edit",
                 name: match.export.filename,
                 dimensions: match.export.dimensionsText,
-                size: match.export.fileSize,
-                isActive: showingNew
+                size: match.export.fileSize
             )
             Spacer()
         }
     }
 
     private func versionInfo(
-        title: String, name: String, dimensions: String?, size: Int64?, isActive: Bool
+        title: String, name: String, dimensions: String?, size: Int64?
     ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.caption)
-                .fontWeight(isActive ? .semibold : .regular)
-                .foregroundStyle(isActive ? .primary : .secondary)
+                .fontWeight(.semibold)
             Text(name)
                 .font(.callout)
                 .lineLimit(1)
@@ -340,11 +344,10 @@ private struct ReviewPane: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .opacity(isActive ? 1 : 0.55)
     }
 
     private func loadImages(for match: Match) async {
-        showingNew = true
+        wipeFraction = 0.5
         newImage = nil
         currentImage = nil
 
@@ -385,6 +388,73 @@ private struct ReviewPane: View {
                 continuation.resume(returning: image)
             }
         }
+    }
+}
+
+// MARK: - Before/after wipe
+
+/// Both versions overlaid at identical fitted size, split by a draggable
+/// divider: current library photo to its left, new edit to its right.
+private struct BeforeAfterWipe: View {
+    let currentImage: NSImage
+    let newImage: NSImage
+    @Binding var fraction: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                fitted(currentImage, in: geo.size, band: 0...fraction)
+                fitted(newImage, in: geo.size, band: fraction...1)
+                divider(at: geo.size.width * fraction, height: geo.size.height)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        fraction = min(max(value.location.x / max(geo.size.width, 1), 0), 1)
+                    }
+            )
+        }
+    }
+
+    private func fitted(_ image: NSImage, in size: CGSize, band: ClosedRange<CGFloat>) -> some View {
+        Image(nsImage: image)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size.width, height: size.height)
+            .clipShape(HorizontalBand(from: band.lowerBound, to: band.upperBound))
+    }
+
+    private func divider(at x: CGFloat, height: CGFloat) -> some View {
+        ZStack {
+            Rectangle()
+                .fill(.white)
+                .frame(width: 2, height: height)
+                .shadow(color: .black.opacity(0.4), radius: 2)
+            Circle()
+                .fill(.white)
+                .frame(width: 30, height: 30)
+                .shadow(color: .black.opacity(0.4), radius: 3)
+            Image(systemName: "arrow.left.and.right")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.gray)
+        }
+        .position(x: x, y: height / 2)
+    }
+}
+
+/// A vertical slice of the view's bounds, expressed as width fractions.
+private struct HorizontalBand: Shape {
+    let from: CGFloat
+    let to: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(
+            x: rect.width * from,
+            y: 0,
+            width: rect.width * (to - from),
+            height: rect.height
+        ))
     }
 }
 

@@ -13,10 +13,10 @@ Original** in Photos.
 2. Later, edit the RAWs in Lightroom.
 3. Export the edited images (see export settings below).
 4. Open Photo Updater and drop the exported photos in — individual files, a
-   multi-selection, or a whole folder. Review each match in the large preview
-   (click the image or use the segmented control to flip between the current
-   library photo and the new edit, with dimensions and file sizes shown for
-   both), then click **Apply**.
+   multi-selection, or a whole folder. Review each match in the large preview:
+   both versions are overlaid with a draggable divider, current library photo
+   on the left and new edit on the right, with dimensions and file sizes shown
+   for both. Then click **Apply**.
 
 ## Lightroom export settings
 
