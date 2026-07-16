@@ -11,8 +11,12 @@ Original** in Photos.
 
 1. Shoot RAW + HEIF. Import the HEIFs into Photos right away.
 2. Later, edit the RAWs in Lightroom.
-3. Export the edited images to a folder (see export settings below).
-4. Open Photo Updater, drop the folder in, review the matches, click **Apply**.
+3. Export the edited images (see export settings below).
+4. Open Photo Updater and drop the exported photos in — individual files, a
+   multi-selection, or a whole folder. Review each match in the large preview
+   (click the image or use the segmented control to flip between the current
+   library photo and the new edit, with dimensions and file sizes shown for
+   both), then click **Apply**.
 
 ## Lightroom export settings
 

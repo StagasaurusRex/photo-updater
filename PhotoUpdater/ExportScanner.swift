@@ -10,35 +10,73 @@ struct ExportFile: Identifiable {
     let baseName: String
     /// EXIF DateTimeOriginal, resolved to an absolute date.
     let captureDate: Date?
+    let fileSize: Int64?
+    let pixelWidth: Int?
+    let pixelHeight: Int?
 
     var filename: String { url.lastPathComponent }
+
+    var dimensionsText: String? {
+        guard let pixelWidth, let pixelHeight else { return nil }
+        return "\(pixelWidth) × \(pixelHeight)"
+    }
 }
 
 enum ExportScanner {
     static let imageExtensions: Set<String> = ["jpg", "jpeg", "heic", "heif", "png", "tif", "tiff"]
 
-    static func scan(folder: URL) -> [ExportFile] {
-        let contents = (try? FileManager.default.contentsOfDirectory(
+    /// Accepts any mix of image files and folders; folders are scanned one
+    /// level deep. Duplicates (same file dropped twice, or a file plus its
+    /// containing folder) are collapsed.
+    static func collectExports(from urls: [URL]) -> [ExportFile] {
+        var imageURLs: [URL] = []
+        var seenPaths = Set<String>()
+        for url in urls {
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let candidates = isDirectory ? filesIn(folder: url) : [url]
+            for candidate in candidates
+            where imageExtensions.contains(candidate.pathExtension.lowercased()) {
+                if seenPaths.insert(candidate.standardizedFileURL.path).inserted {
+                    imageURLs.append(candidate)
+                }
+            }
+        }
+        return imageURLs
+            .map(exportFile(from:))
+            .sorted { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
+    }
+
+    private static func filesIn(folder: URL) -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(
             at: folder,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )) ?? []
-        return contents
-            .filter { imageExtensions.contains($0.pathExtension.lowercased()) }
-            .map { url in
-                ExportFile(
-                    url: url,
-                    baseName: url.deletingPathExtension().lastPathComponent.lowercased(),
-                    captureDate: captureDate(of: url)
-                )
-            }
-            .sorted { $0.filename.localizedStandardCompare($1.filename) == .orderedAscending }
     }
 
-    static func captureDate(of url: URL) -> Date? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any],
+    private static func exportFile(from url: URL) -> ExportFile {
+        var captureDate: Date?
+        var pixelWidth: Int?
+        var pixelHeight: Int?
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int
+            pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int
+            captureDate = self.captureDate(from: properties)
+        }
+        let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
+        return ExportFile(
+            url: url,
+            baseName: url.deletingPathExtension().lastPathComponent.lowercased(),
+            captureDate: captureDate,
+            fileSize: fileSize,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight
+        )
+    }
+
+    private static func captureDate(from properties: [CFString: Any]) -> Date? {
+        guard let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any],
               let dateString = exif[kCGImagePropertyExifDateTimeOriginal] as? String
         else { return nil }
 

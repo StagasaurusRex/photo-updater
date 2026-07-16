@@ -17,8 +17,12 @@ struct Match: Identifiable {
     let timeDelta: TimeInterval?
     /// The asset already has an edit applied in Photos (possibly a previous run of this app).
     let hasExistingAdjustments: Bool
+    /// Byte size of the asset's current rendered image, when Photos exposes it.
+    let assetFileSize: Int64?
     var isSelected: Bool = true
     var status: CommitStatus = .pending
+
+    var assetDimensionsText: String { "\(asset.pixelWidth) × \(asset.pixelHeight)" }
 
     enum Confidence {
         case high            // filename match, capture times agree closely
@@ -79,7 +83,8 @@ enum AssetMatcher {
                 asset: asset,
                 assetFilename: originalFilename,
                 timeDelta: delta,
-                hasExistingAdjustments: hasAdjustments(asset)
+                hasExistingAdjustments: hasAdjustments(asset),
+                assetFileSize: currentFileSize(of: asset)
             )
             if best == nil || abs(delta ?? .infinity) < abs(best?.timeDelta ?? .infinity) {
                 best = candidate
@@ -111,6 +116,20 @@ enum AssetMatcher {
         let resources = PHAssetResource.assetResources(for: asset)
         let photo = resources.first { $0.type == .photo } ?? resources.first
         return photo?.originalFilename
+    }
+
+    /// Byte size of what the asset currently displays: the edited rendition if
+    /// one exists, otherwise the original. PHAssetResource has no public size
+    /// accessor, so this reads the (long-stable, widely used) `fileSize` key
+    /// and degrades to nil if it ever disappears.
+    private static func currentFileSize(of asset: PHAsset) -> Int64? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        let current = resources.first { $0.type == .fullSizePhoto }
+            ?? resources.first { $0.type == .photo }
+            ?? resources.first
+        guard let resource = current,
+              resource.responds(to: NSSelectorFromString("fileSize")) else { return nil }
+        return resource.value(forKey: "fileSize") as? Int64
     }
 
     private static func hasAdjustments(_ asset: PHAsset) -> Bool {

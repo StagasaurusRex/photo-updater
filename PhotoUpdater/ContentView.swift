@@ -1,36 +1,43 @@
+import ImageIO
 import Photos
 import SwiftUI
 import UniformTypeIdentifiers
 
+func formatBytes(_ bytes: Int64?) -> String {
+    guard let bytes else { return "—" }
+    return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}
+
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var showingFolderPicker = false
+    @State private var showingImporter = false
 
     var body: some View {
         Group {
             if !model.isAuthorized {
                 authorizationView
-            } else if model.folderURL == nil {
+            } else if model.sourceURLs.isEmpty {
                 dropZone
             } else if model.isScanning {
                 ProgressView("Matching exports against your library…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                matchList
+                reviewLayout
             }
         }
         .toolbar {
             ToolbarItem {
-                Button("Choose Folder…") { showingFolderPicker = true }
+                Button("Choose Photos or Folder…") { showingImporter = true }
                     .disabled(!model.isAuthorized || model.isCommitting)
             }
         }
         .fileImporter(
-            isPresented: $showingFolderPicker,
-            allowedContentTypes: [.folder]
+            isPresented: $showingImporter,
+            allowedContentTypes: [.folder, .image],
+            allowsMultipleSelection: true
         ) { result in
-            if case .success(let url) = result {
-                Task { await model.loadFolder(url) }
+            if case .success(let urls) = result, !urls.isEmpty {
+                Task { await model.load(urls: urls) }
             }
         }
         .task {
@@ -65,110 +72,109 @@ struct ContentView: View {
             Image(systemName: "square.and.arrow.down.on.square")
                 .font(.system(size: 40))
                 .foregroundStyle(.secondary)
-            Text("Drop a folder of Lightroom exports here")
+            Text("Drop edited photos or a folder of them here")
                 .font(.title3)
-            Text("or use Choose Folder… in the toolbar")
+            Text("or use Choose Photos or Folder… in the toolbar")
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first,
-                  (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-            else { return false }
-            Task { await model.loadFolder(url) }
+            guard !urls.isEmpty else { return false }
+            Task { await model.load(urls: urls) }
             return true
         }
     }
 
-    private var matchList: some View {
+    private var reviewLayout: some View {
         VStack(spacing: 0) {
-            List {
-                if !model.matches.isEmpty {
-                    Section("Matched — will update the photo in place") {
-                        ForEach($model.matches) { $match in
-                            MatchRow(match: $match)
-                        }
-                    }
-                }
-                if !model.unmatched.isEmpty {
-                    Section("Not matched — will be skipped") {
-                        ForEach(model.unmatched) { item in
-                            UnmatchedRow(item: item)
-                        }
-                    }
-                }
+            HSplitView {
+                matchList
+                    .frame(minWidth: 380, idealWidth: 420, maxWidth: 560)
+                ReviewPane(match: model.selectedMatch)
+                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
-            HStack {
-                if let folderURL = model.folderURL {
-                    Text(folderURL.path)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer()
-                Button("Rescan") {
-                    Task { await model.rescan() }
-                }
-                .disabled(model.isCommitting)
-                Button("Apply \(model.selectedCount) Edit\(model.selectedCount == 1 ? "" : "s")") {
-                    Task { await model.applySelected() }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(model.selectedCount == 0 || model.isCommitting)
-            }
-            .padding(12)
+            footer
         }
     }
+
+    private var matchList: some View {
+        List(selection: $model.selectedMatchID) {
+            if !model.matches.isEmpty {
+                Section("Matched — will update the photo in place") {
+                    ForEach($model.matches) { $match in
+                        MatchRow(match: $match)
+                            .tag(match.id)
+                    }
+                }
+            }
+            if !model.unmatched.isEmpty {
+                Section("Not matched — will be skipped") {
+                    ForEach(model.unmatched) { item in
+                        UnmatchedRow(item: item)
+                    }
+                }
+            }
+        }
+    }
+
+    private var footer: some View {
+        HStack {
+            Text("\(model.matches.count) matched · \(model.unmatched.count) skipped")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Rescan") {
+                Task { await model.rescan() }
+            }
+            .disabled(model.isCommitting)
+            Button("Apply \(model.selectedCount) Edit\(model.selectedCount == 1 ? "" : "s")") {
+                Task { await model.applySelected() }
+            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(model.selectedCount == 0 || model.isCommitting)
+        }
+        .padding(12)
+    }
 }
+
+// MARK: - List rows
 
 private struct MatchRow: View {
     @Binding var match: Match
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Toggle("", isOn: $match.isSelected)
                 .labelsHidden()
                 .disabled(match.status == .done)
 
             FileThumbnailView(url: match.export.url)
-            VStack(alignment: .leading) {
-                Text(match.export.filename).fontWeight(.medium)
-                if let date = match.export.captureDate {
-                    Text(date, format: .dateTime.year().month().day().hour().minute().second())
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 180, alignment: .leading)
-
             Image(systemName: "arrow.right")
+                .font(.caption)
                 .foregroundStyle(.secondary)
-
             AssetThumbnailView(asset: match.asset)
-            VStack(alignment: .leading) {
-                Text(match.assetFilename).fontWeight(.medium)
-                if let date = match.asset.creationDate {
-                    Text(date, format: .dateTime.year().month().day().hour().minute().second())
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 180, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 2) {
-                confidenceBadge
-                if match.asset.isFavorite {
-                    Label("Favorite", systemImage: "heart.fill")
-                        .font(.caption)
-                        .foregroundStyle(.pink)
-                }
-                if match.hasExistingAdjustments {
-                    Label("Already edited", systemImage: "exclamationmark.triangle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                Text(match.export.filename)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                Text("\(formatBytes(match.assetFileSize)) → \(formatBytes(match.export.fileSize))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    confidenceBadge
+                    if match.asset.isFavorite {
+                        Label("Favorite", systemImage: "heart.fill")
+                            .font(.caption)
+                            .foregroundStyle(.pink)
+                    }
+                    if match.hasExistingAdjustments {
+                        Label("Already edited", systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                 }
             }
 
@@ -182,7 +188,7 @@ private struct MatchRow: View {
     private var confidenceBadge: some View {
         switch match.confidence {
         case .high:
-            Label("Name + time match", systemImage: "checkmark.seal")
+            Label("Name + time", systemImage: "checkmark.seal")
                 .font(.caption)
                 .foregroundStyle(.green)
         case .timeSkew:
@@ -193,12 +199,12 @@ private struct MatchRow: View {
     }
 
     private var timeSkewText: String {
-        guard let delta = match.timeDelta else { return "Name match, no time data" }
+        guard let delta = match.timeDelta else { return "No time data" }
         let formatter = DateComponentsFormatter()
         formatter.allowedUnits = [.hour, .minute, .second]
         formatter.unitsStyle = .abbreviated
         let offset = formatter.string(from: abs(delta)) ?? "\(Int(abs(delta)))s"
-        return "Name match, times differ by \(offset)"
+        return "Times differ by \(offset)"
     }
 
     @ViewBuilder
@@ -222,12 +228,19 @@ private struct UnmatchedRow: View {
     let item: UnmatchedExport
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             FileThumbnailView(url: item.export.url)
-            Text(item.export.filename)
-            Text(item.reason)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(item.export.filename)
+                    Text(formatBytes(item.export.fileSize))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Text(item.reason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
         }
         .padding(.vertical, 4)
@@ -235,12 +248,154 @@ private struct UnmatchedRow: View {
     }
 }
 
+// MARK: - Review pane
+
+private struct ReviewPane: View {
+    let match: Match?
+    @State private var showingNew = true
+    @State private var newImage: NSImage?
+    @State private var currentImage: NSImage?
+
+    var body: some View {
+        if let match {
+            VStack(spacing: 12) {
+                Picker("Version", selection: $showingNew) {
+                    Text("Current in Library").tag(false)
+                    Text("New Edit").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 340)
+                .padding(.top, 12)
+
+                ZStack {
+                    Color(nsColor: .underPageBackgroundColor)
+                    if let image = showingNew ? newImage : currentImage {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(8)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { showingNew.toggle() }
+                .help("Click the image to flip between the current photo and the new edit")
+
+                infoBar(for: match)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+            }
+            .task(id: match.id) {
+                await loadImages(for: match)
+            }
+        } else {
+            VStack(spacing: 8) {
+                Image(systemName: "photo.badge.magnifyingglass")
+                    .font(.system(size: 32))
+                    .foregroundStyle(.secondary)
+                Text("Select a photo to review")
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func infoBar(for match: Match) -> some View {
+        HStack(spacing: 20) {
+            versionInfo(
+                title: "Current in Library",
+                name: match.assetFilename,
+                dimensions: match.assetDimensionsText,
+                size: match.assetFileSize,
+                isActive: !showingNew
+            )
+            Image(systemName: "arrow.right")
+                .foregroundStyle(.secondary)
+            versionInfo(
+                title: "New Edit",
+                name: match.export.filename,
+                dimensions: match.export.dimensionsText,
+                size: match.export.fileSize,
+                isActive: showingNew
+            )
+            Spacer()
+        }
+    }
+
+    private func versionInfo(
+        title: String, name: String, dimensions: String?, size: Int64?, isActive: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption)
+                .fontWeight(isActive ? .semibold : .regular)
+                .foregroundStyle(isActive ? .primary : .secondary)
+            Text(name)
+                .font(.callout)
+                .lineLimit(1)
+            Text("\(dimensions ?? "—") · \(formatBytes(size))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .opacity(isActive ? 1 : 0.55)
+    }
+
+    private func loadImages(for match: Match) async {
+        showingNew = true
+        newImage = nil
+        currentImage = nil
+
+        let exportURL = match.export.url
+        async let loadedNew = loadFileImage(url: exportURL)
+        async let loadedCurrent = loadAssetImage(asset: match.asset)
+        let (new, current) = await (loadedNew, loadedCurrent)
+        guard !Task.isCancelled else { return }
+        newImage = new
+        currentImage = current
+    }
+
+    private func loadFileImage(url: URL) async -> NSImage? {
+        await Task.detached(priority: .userInitiated) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2400,
+            ]
+            guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            else { return nil }
+            return NSImage(cgImage: cgImage, size: .zero)
+        }.value
+    }
+
+    private func loadAssetImage(asset: PHAsset) async -> NSImage? {
+        await withCheckedContinuation { continuation in
+            let options = PHImageRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.deliveryMode = .highQualityFormat
+            PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: 2400, height: 2400),
+                contentMode: .aspectFit,
+                options: options
+            ) { image, _ in
+                continuation.resume(returning: image)
+            }
+        }
+    }
+}
+
+// MARK: - Thumbnails
+
 private struct FileThumbnailView: View {
     let url: URL
     @State private var image: NSImage?
 
     var body: some View {
-        thumbnail
+        ThumbnailFrame(image: image)
             .task {
                 image = await Task.detached(priority: .utility) {
                     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
@@ -254,11 +409,6 @@ private struct FileThumbnailView: View {
                     return NSImage(cgImage: cgImage, size: .zero)
                 }.value
             }
-    }
-
-    @ViewBuilder
-    private var thumbnail: some View {
-        ThumbnailFrame(image: image)
     }
 }
 
@@ -297,7 +447,7 @@ private struct ThumbnailFrame: View {
                 Rectangle().fill(.quaternary)
             }
         }
-        .frame(width: 56, height: 56)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .frame(width: 44, height: 44)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
     }
 }
