@@ -18,6 +18,18 @@ Original** in Photos.
    on the left and new edit on the right, with dimensions and file sizes shown
    for both. Then click **Apply**.
 
+Exports with no matching library photo are listed under **Not matched** and
+added to your library as new photos by default; uncheck any you want to skip.
+They're added together as one import, and as-is, so nothing is re-encoded. Each
+section has a **Check All** / **Uncheck All** button.
+
+Files showing the same picture as a photo already in your library, or as another
+file you dropped in, are labeled and left unchecked, even under a different
+name. The pictures are compared rather than the files, so exporting again from
+Lightroom with the same settings counts as the same. Exports with a different
+edit, size, or quality don't. Checking may download iCloud-only photos, but only
+likely copies.
+
 ## Lightroom export settings
 
 - **Format:** JPEG, quality 90+ (the app transcodes other formats to JPEG,
@@ -39,6 +51,18 @@ Rows where the times disagree are flagged so you can review before applying.
 
 Requires Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen)
 (`brew install xcodegen`).
+
+To build a Release copy and install it into `/Applications`:
+
+```sh
+scripts/install.sh                          # ad-hoc signed, this Mac only
+DEVELOPMENT_TEAM=ABCDE12345 scripts/install.sh  # signed with your team
+```
+
+Ad-hoc builds may make macOS ask for Photos access again after each rebuild;
+signing with your team avoids that. Run `scripts/install.sh --help` for options.
+
+To work on the app in Xcode instead:
 
 ```sh
 xcodegen generate

@@ -21,6 +21,35 @@ final class AppModel: ObservableObject {
         matches.filter { $0.isSelected && $0.status != .done }.count
     }
 
+    /// Unmatched files the user chose to add to the library as new photos.
+    var selectedAddCount: Int {
+        unmatched.filter { $0.isSelected && $0.status != .done }.count
+    }
+
+    /// Whether every match that can still be applied is checked; nil when none remain.
+    var allMatchesSelected: Bool? {
+        let remaining = matches.filter { $0.status != .done }
+        return remaining.isEmpty ? nil : remaining.allSatisfy(\.isSelected)
+    }
+
+    /// Whether every file that can still be added is checked; nil when none remain.
+    var allAddsSelected: Bool? {
+        let remaining = unmatched.filter { $0.status != .done }
+        return remaining.isEmpty ? nil : remaining.allSatisfy(\.isSelected)
+    }
+
+    func setAllMatchesSelected(_ selected: Bool) {
+        for index in matches.indices where matches[index].status != .done {
+            matches[index].isSelected = selected
+        }
+    }
+
+    func setAllAddsSelected(_ selected: Bool) {
+        for index in unmatched.indices where unmatched[index].status != .done {
+            unmatched[index].isSelected = selected
+        }
+    }
+
     var selectedMatch: Match? {
         matches.first { $0.id == selectedMatchID }
     }
@@ -58,6 +87,20 @@ final class AppModel: ObservableObject {
                 matches[index].status = .failed(error.localizedDescription)
             }
         }
+        let adding = unmatched.indices.filter {
+            unmatched[$0].isSelected && unmatched[$0].status != .done
+        }
+        if !adding.isEmpty {
+            for index in adding { unmatched[index].status = .working }
+            let errors = await LibraryImporter.add(fileURLs: adding.map { unmatched[$0].export.url })
+            for index in adding {
+                if let error = errors[unmatched[index].export.url] {
+                    unmatched[index].status = .failed(error.localizedDescription)
+                } else {
+                    unmatched[index].status = .done
+                }
+            }
+        }
         isCommitting = false
     }
 
@@ -68,7 +111,7 @@ final class AppModel: ObservableObject {
         selectedMatchID = nil
         let urls = sourceURLs
         let result = await Task.detached(priority: .userInitiated) {
-            AssetMatcher.match(exports: ExportScanner.collectExports(from: urls))
+            await AssetMatcher.match(exports: ExportScanner.collectExports(from: urls))
         }.value
         matches = result.matches
         unmatched = result.unmatched

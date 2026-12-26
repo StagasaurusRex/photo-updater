@@ -102,26 +102,54 @@ struct ContentView: View {
     private var matchList: some View {
         List(selection: $model.selectedMatchID) {
             if !model.matches.isEmpty {
-                Section("Matched — will update the photo in place") {
+                Section {
                     ForEach($model.matches) { $match in
                         MatchRow(match: $match)
                             .tag(match.id)
                     }
+                } header: {
+                    sectionHeader(
+                        "Matched — will update the photo in place",
+                        allSelected: model.allMatchesSelected,
+                        setAll: model.setAllMatchesSelected
+                    )
                 }
             }
             if !model.unmatched.isEmpty {
-                Section("Not matched — will be skipped") {
-                    ForEach(model.unmatched) { item in
-                        UnmatchedRow(item: item)
+                Section {
+                    ForEach($model.unmatched) { $item in
+                        UnmatchedRow(item: $item)
                     }
+                } header: {
+                    sectionHeader(
+                        "Not matched — will add as new photos",
+                        allSelected: model.allAddsSelected,
+                        setAll: model.setAllAddsSelected
+                    )
                 }
             }
         }
     }
 
+    /// Section title with a button that checks every row, or unchecks them
+    /// when all are already checked. `allSelected` is nil when no rows remain.
+    private func sectionHeader(
+        _ title: String, allSelected: Bool?, setAll: @escaping (Bool) -> Void
+    ) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Button(allSelected == true ? "Uncheck All" : "Check All") {
+                setAll(allSelected != true)
+            }
+            .controlSize(.small)
+            .disabled(allSelected == nil || model.isCommitting)
+        }
+    }
+
     private var footer: some View {
         HStack {
-            Text("\(model.matches.count) matched · \(model.unmatched.count) skipped")
+            Text("\(model.matches.count) matched · \(model.unmatched.count) not matched")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Spacer()
@@ -129,13 +157,23 @@ struct ContentView: View {
                 Task { await model.rescan() }
             }
             .disabled(model.isCommitting)
-            Button("Apply \(model.selectedCount) Edit\(model.selectedCount == 1 ? "" : "s")") {
+            Button(applyTitle) {
                 Task { await model.applySelected() }
             }
             .keyboardShortcut(.defaultAction)
-            .disabled(model.selectedCount == 0 || model.isCommitting)
+            .disabled(model.selectedCount + model.selectedAddCount == 0 || model.isCommitting)
         }
         .padding(12)
+    }
+
+    /// "Apply 3 Edits", "Add 1 Photo", or "Apply 3 Edits & Add 1 Photo".
+    private var applyTitle: String {
+        let edits = model.selectedCount
+        let adds = model.selectedAddCount
+        var parts: [String] = []
+        if edits > 0 || adds == 0 { parts.append("Apply \(edits) Edit\(edits == 1 ? "" : "s")") }
+        if adds > 0 { parts.append("Add \(adds) Photo\(adds == 1 ? "" : "s")") }
+        return parts.joined(separator: " & ")
     }
 }
 
@@ -176,10 +214,13 @@ private struct MatchRow: View {
                             .foregroundStyle(.orange)
                     }
                 }
+                if let duplicate = match.duplicate, match.status != .done {
+                    DuplicateLabel(duplicate: duplicate)
+                }
             }
 
             Spacer()
-            statusView
+            StatusIcon(status: match.status)
         }
         .padding(.vertical, 4)
     }
@@ -206,29 +247,18 @@ private struct MatchRow: View {
         let offset = formatter.string(from: abs(delta)) ?? "\(Int(abs(delta)))s"
         return "Times differ by \(offset)"
     }
-
-    @ViewBuilder
-    private var statusView: some View {
-        switch match.status {
-        case .pending:
-            EmptyView()
-        case .working:
-            ProgressView().controlSize(.small)
-        case .done:
-            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-        case .failed(let message):
-            Image(systemName: "xmark.circle.fill")
-                .foregroundStyle(.red)
-                .help(message)
-        }
-    }
 }
 
 private struct UnmatchedRow: View {
-    let item: UnmatchedExport
+    @Binding var item: UnmatchedExport
 
     var body: some View {
         HStack(spacing: 10) {
+            Toggle("", isOn: $item.isSelected)
+                .labelsHidden()
+                .disabled(item.status == .done)
+                .help("Add this file to your library as a new photo")
+
             FileThumbnailView(url: item.export.url)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
@@ -240,11 +270,60 @@ private struct UnmatchedRow: View {
                 Text(item.reason)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                if let duplicate = item.duplicate, item.status != .done {
+                    DuplicateLabel(duplicate: duplicate)
+                }
+                if item.isSelected {
+                    Label(
+                        item.status == .done ? "Added as a new photo" : "Will be added as a new photo",
+                        systemImage: "plus.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.blue)
+                }
             }
             Spacer()
+            StatusIcon(status: item.status)
         }
         .padding(.vertical, 4)
-        .opacity(0.6)
+        .opacity(item.isSelected ? 1 : 0.6)
+    }
+}
+
+private struct DuplicateLabel: View {
+    let duplicate: Duplicate
+
+    var body: some View {
+        Label(text, systemImage: "equal.circle")
+            .font(.caption)
+            .foregroundStyle(duplicate.kind == .unverified ? Color.orange : Color.secondary)
+    }
+
+    private var text: String {
+        switch duplicate.kind {
+        case .inLibrary: "Already in library, same picture as \(duplicate.filename)"
+        case .inBatch: "Same picture as \(duplicate.filename) in this batch"
+        case .unverified: "May be the same as \(duplicate.filename) in library, couldn't compare"
+        }
+    }
+}
+
+private struct StatusIcon: View {
+    let status: CommitStatus
+
+    var body: some View {
+        switch status {
+        case .pending:
+            EmptyView()
+        case .working:
+            ProgressView().controlSize(.small)
+        case .done:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed(let message):
+            Image(systemName: "xmark.circle.fill")
+                .foregroundStyle(.red)
+                .help(message)
+        }
     }
 }
 

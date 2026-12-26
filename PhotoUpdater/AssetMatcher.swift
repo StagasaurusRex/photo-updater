@@ -19,6 +19,8 @@ struct Match: Identifiable {
     let hasExistingAdjustments: Bool
     /// Byte size of the asset's current rendered image, when Photos exposes it.
     let assetFileSize: Int64?
+    /// Set when the asset already shows this picture, so applying is pointless.
+    var duplicate: Duplicate?
     var isSelected: Bool = true
     var status: CommitStatus = .pending
 
@@ -39,29 +41,47 @@ struct UnmatchedExport: Identifiable {
     let id = UUID()
     let export: ExportFile
     let reason: String
+    /// A copy already in the library or batch, which adding this file would duplicate.
+    let duplicate: Duplicate?
+    /// Add this file to the library as a new photo when applying.
+    var isSelected: Bool
+    var status: CommitStatus = .pending
+
+    init(export: ExportFile, reason: String, duplicate: Duplicate?) {
+        self.export = export
+        self.reason = reason
+        self.duplicate = duplicate
+        isSelected = duplicate == nil
+    }
 }
 
 enum AssetMatcher {
-    static func match(exports: [ExportFile]) -> (matches: [Match], unmatched: [UnmatchedExport]) {
+    static func match(exports: [ExportFile]) async -> (matches: [Match], unmatched: [UnmatchedExport]) {
         var matches: [Match] = []
         var unmatched: [UnmatchedExport] = []
         var claimedAssetIDs = Set<String>()
+        var duplicateFinder = DuplicateFinder()
 
         for export in exports {
+            defer { duplicateFinder.remember(export) }
             guard export.captureDate != nil else {
                 unmatched.append(UnmatchedExport(
                     export: export,
-                    reason: "No EXIF capture date — include metadata in the Lightroom export"
+                    reason: "No EXIF capture date — include metadata in the Lightroom export",
+                    duplicate: await duplicateFinder.duplicate(of: export)
                 ))
                 continue
             }
-            if let match = bestMatch(for: export, excluding: claimedAssetIDs) {
+            if var match = bestMatch(for: export, excluding: claimedAssetIDs) {
+                match.duplicate = await DuplicateFinder.duplicate(of: export, in: match.asset)
+                match.isSelected = match.duplicate == nil
                 claimedAssetIDs.insert(match.asset.localIdentifier)
                 matches.append(match)
             } else {
                 unmatched.append(UnmatchedExport(
                     export: export,
-                    reason: "No library photo with a matching filename near this capture time"
+                    reason: "No library photo with a matching filename near this capture time",
+                    duplicate: await duplicateFinder.duplicate(of: export)
                 ))
             }
         }
@@ -118,18 +138,10 @@ enum AssetMatcher {
         return photo?.originalFilename
     }
 
-    /// Byte size of what the asset currently displays: the edited rendition if
-    /// one exists, otherwise the original. PHAssetResource has no public size
-    /// accessor, so this reads the (long-stable, widely used) `fileSize` key
-    /// and degrades to nil if it ever disappears.
+    /// Byte size of what the asset currently displays.
     private static func currentFileSize(of asset: PHAsset) -> Int64? {
-        let resources = PHAssetResource.assetResources(for: asset)
-        let current = resources.first { $0.type == .fullSizePhoto }
-            ?? resources.first { $0.type == .photo }
-            ?? resources.first
-        guard let resource = current,
-              resource.responds(to: NSSelectorFromString("fileSize")) else { return nil }
-        return resource.value(forKey: "fileSize") as? Int64
+        DuplicateFinder.currentResource(in: PHAssetResource.assetResources(for: asset))
+            .flatMap(DuplicateFinder.fileSize(of:))
     }
 
     private static func hasAdjustments(_ asset: PHAsset) -> Bool {
