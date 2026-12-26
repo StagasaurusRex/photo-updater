@@ -30,6 +30,25 @@ Lightroom with the same settings counts as the same. Exports with a different
 edit, size, or quality don't. Checking may download iCloud-only photos, but only
 likely copies.
 
+## Removing rejects
+
+If you import a whole shoot into Photos before choosing your picks in Lightroom,
+you can delete the rejects from Photos afterwards:
+
+1. In Lightroom, filter to rejected photos and export them as small, low-quality
+   JPEGs. Only the filename and capture time are used for matching, so keep the
+   original filename and include all metadata.
+2. Drop them on **Remove Rejects**, review the list, and click **Delete**. Photos
+   asks you to confirm.
+
+Do this before deleting the rejects from Lightroom. Photos start out checked only
+when the filename and capture time both match. Favorites, photos that have been
+edited, and uncertain matches are listed separately, labeled, and unchecked.
+Unflagged photos aren't affected, because you only export rejects.
+
+Deleted photos stay in Recently Deleted for about 30 days. In an iCloud Shared
+Library, they're removed for everyone.
+
 ## Lightroom export settings
 
 - **Format:** JPEG, quality 90+ (the app transcodes other formats to JPEG,
@@ -74,7 +93,8 @@ On first launch the app requests read/write access to your photo library.
 
 ## Safety notes
 
-- Nothing is deleted. Every applied edit can be undone per-photo with
+- Updating never deletes anything. Only **Remove Rejects** deletes photos, after
+  you confirm. Every applied edit can be undone per-photo with
   **Revert to Original** in Photos.
 - The app records adjustment data (`com.symplany.photoupdater`) on each asset
   it edits; assets that already have edits are flagged in the review list.

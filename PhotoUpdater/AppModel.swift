@@ -1,9 +1,19 @@
 import Photos
 import SwiftUI
 
+/// What to do with the dropped files.
+enum ReviewMode {
+    /// Update matching library photos and add new ones.
+    case update
+    /// Delete the library photos that match Lightroom rejects.
+    case removeRejects
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published var authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @Published private(set) var mode = ReviewMode.update
+    @Published var deleteError: String?
     @Published var sourceURLs: [URL] = []
     @Published var matches: [Match] = []
     @Published var unmatched: [UnmatchedExport] = []
@@ -26,9 +36,10 @@ final class AppModel: ObservableObject {
         unmatched.filter { $0.isSelected && $0.status != .done }.count
     }
 
-    /// Whether every match that can still be applied is checked; nil when none remain.
-    var allMatchesSelected: Bool? {
-        let remaining = matches.filter { $0.status != .done }
+    /// Whether every match in a group that can still be applied is checked; nil
+    /// when none remain.
+    func allMatchesSelected(where isIncluded: (Match) -> Bool = { _ in true }) -> Bool? {
+        let remaining = matches.filter { isIncluded($0) && isSelectable($0) }
         return remaining.isEmpty ? nil : remaining.allSatisfy(\.isSelected)
     }
 
@@ -38,10 +49,14 @@ final class AppModel: ObservableObject {
         return remaining.isEmpty ? nil : remaining.allSatisfy(\.isSelected)
     }
 
-    func setAllMatchesSelected(_ selected: Bool) {
-        for index in matches.indices where matches[index].status != .done {
+    func setAllMatchesSelected(_ selected: Bool, where isIncluded: (Match) -> Bool = { _ in true }) {
+        for index in matches.indices where isIncluded(matches[index]) && isSelectable(matches[index]) {
             matches[index].isSelected = selected
         }
+    }
+
+    func isSelectable(_ match: Match) -> Bool {
+        match.status != .done && (mode == .update || match.canDelete)
     }
 
     func setAllAddsSelected(_ selected: Bool) {
@@ -59,13 +74,23 @@ final class AppModel: ObservableObject {
     }
 
     /// Loads any mix of image files and folders, dropped or picked.
-    func load(urls: [URL]) async {
+    func load(urls: [URL], mode: ReviewMode) async {
         stopAccessingURLs()
         // Keep sandbox access alive until new sources are loaded, so commits
         // can read the export files later.
         accessedURLs = urls.filter { $0.startAccessingSecurityScopedResource() }
         sourceURLs = urls
+        self.mode = mode
         await scan()
+    }
+
+    /// Returns to the drop areas.
+    func startOver() {
+        stopAccessingURLs()
+        sourceURLs = []
+        matches = []
+        unmatched = []
+        selectedMatchID = nil
     }
 
     func rescan() async {
@@ -73,7 +98,26 @@ final class AppModel: ObservableObject {
         await scan()
     }
 
+    func deleteSelectedRejects() async {
+        guard mode == .removeRejects else { return }
+        let deleting = matches.indices.filter { matches[$0].isSelected && isSelectable(matches[$0]) }
+        guard !deleting.isEmpty else { return }
+        isCommitting = true
+        for index in deleting { matches[index].status = .working }
+        let result: CommitStatus
+        do {
+            let deleted = try await RejectRemover.delete(deleting.map { matches[$0].asset })
+            result = deleted ? .done : .pending
+        } catch {
+            result = .failed(error.localizedDescription)
+            deleteError = error.localizedDescription
+        }
+        for index in deleting { matches[index].status = result }
+        isCommitting = false
+    }
+
     func applySelected() async {
+        guard mode == .update else { return }
         isCommitting = true
         for index in matches.indices where matches[index].isSelected && matches[index].status != .done {
             matches[index].status = .working
@@ -110,8 +154,13 @@ final class AppModel: ObservableObject {
         unmatched = []
         selectedMatchID = nil
         let urls = sourceURLs
+        let mode = mode
         let result = await Task.detached(priority: .userInitiated) {
-            await AssetMatcher.match(exports: ExportScanner.collectExports(from: urls))
+            let exports = ExportScanner.collectExports(from: urls)
+            return switch mode {
+            case .update: await AssetMatcher.match(exports: exports)
+            case .removeRejects: AssetMatcher.matchRejects(exports: exports)
+            }
         }.value
         matches = result.matches
         unmatched = result.unmatched

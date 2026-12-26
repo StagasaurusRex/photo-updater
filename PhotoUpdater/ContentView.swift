@@ -11,15 +11,18 @@ func formatBytes(_ bytes: Int64?) -> String {
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showingImporter = false
+    @State private var importMode = ReviewMode.update
 
     var body: some View {
         Group {
             if !model.isAuthorized {
                 authorizationView
             } else if model.sourceURLs.isEmpty {
-                dropZone
+                dropZones
             } else if model.isScanning {
-                ProgressView("Matching exports against your library…")
+                ProgressView(model.mode == .update
+                    ? "Matching exports against your library…"
+                    : "Finding rejects in your library…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 reviewLayout
@@ -27,8 +30,8 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItem {
-                Button("Choose Photos or Folder…") { showingImporter = true }
-                    .disabled(!model.isAuthorized || model.isCommitting)
+                Button("Start Over") { model.startOver() }
+                    .disabled(model.sourceURLs.isEmpty || model.isScanning || model.isCommitting)
             }
         }
         .fileImporter(
@@ -37,8 +40,19 @@ struct ContentView: View {
             allowsMultipleSelection: true
         ) { result in
             if case .success(let urls) = result, !urls.isEmpty {
-                Task { await model.load(urls: urls) }
+                Task { await model.load(urls: urls, mode: importMode) }
             }
+        }
+        .alert(
+            "Couldn't delete the photos",
+            isPresented: Binding(
+                get: { model.deleteError != nil },
+                set: { if !$0 { model.deleteError = nil } }
+            )
+        ) {
+            Button("OK") {}
+        } message: {
+            Text(model.deleteError ?? "")
         }
         .task {
             if model.authorizationStatus == .notDetermined {
@@ -67,21 +81,55 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var dropZone: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "square.and.arrow.down.on.square")
-                .font(.system(size: 40))
-                .foregroundStyle(.secondary)
-            Text("Drop edited photos or a folder of them here")
-                .font(.title3)
-            Text("or use Choose Photos or Folder… in the toolbar")
-                .foregroundStyle(.secondary)
+    private var dropZones: some View {
+        HStack(spacing: 16) {
+            dropZone(
+                .update,
+                title: "Update Photos",
+                message: "Drop edited or new photos, or a folder of them, to update or add them in Photos",
+                systemImage: "square.and.arrow.down.on.square",
+                tint: .accentColor
+            )
+            dropZone(
+                .removeRejects,
+                title: "Remove Rejects",
+                message: "Drop exports of your Lightroom rejects to find and delete them in Photos",
+                systemImage: "trash",
+                tint: .red
+            )
         }
+        .padding(16)
+    }
+
+    private func dropZone(
+        _ mode: ReviewMode, title: String, message: String, systemImage: String, tint: Color
+    ) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: 40))
+                .foregroundStyle(tint)
+            Text(title)
+                .font(.title3)
+                .fontWeight(.semibold)
+            Text(message)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 280)
+            Button("Choose Photos or Folder…") {
+                importMode = mode
+                showingImporter = true
+            }
+        }
+        .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(.quaternary, style: StrokeStyle(lineWidth: 2, dash: [8]))
+        }
         .contentShape(Rectangle())
         .dropDestination(for: URL.self) { urls, _ in
             guard !urls.isEmpty else { return false }
-            Task { await model.load(urls: urls) }
+            Task { await model.load(urls: urls, mode: mode) }
             return true
         }
     }
@@ -91,7 +139,7 @@ struct ContentView: View {
             HSplitView {
                 matchList
                     .frame(minWidth: 380, idealWidth: 420, maxWidth: 560)
-                ReviewPane(match: model.selectedMatch)
+                ReviewPane(match: model.selectedMatch, mode: model.mode)
                     .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
@@ -99,19 +147,63 @@ struct ContentView: View {
         }
     }
 
+    @ViewBuilder
     private var matchList: some View {
+        switch model.mode {
+        case .update: updateList
+        case .removeRejects: rejectList
+        }
+    }
+
+    private var rejectList: some View {
+        List(selection: $model.selectedMatchID) {
+            rejectSection("Rejects — will be deleted from Photos") { !$0.needsReviewBeforeDeleting }
+            rejectSection("Check first — kept unless you check them") { $0.needsReviewBeforeDeleting }
+            if !model.unmatched.isEmpty {
+                Section("Not found in Photos — nothing to delete") {
+                    ForEach(model.unmatched) { item in
+                        NotFoundRow(item: item)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func rejectSection(
+        _ title: String, where isIncluded: @escaping (Match) -> Bool
+    ) -> some View {
+        if model.matches.contains(where: isIncluded) {
+            Section {
+                ForEach($model.matches) { $match in
+                    if isIncluded(match) {
+                        MatchRow(match: $match, mode: .removeRejects)
+                            .tag(match.id)
+                    }
+                }
+            } header: {
+                sectionHeader(
+                    title,
+                    allSelected: model.allMatchesSelected(where: isIncluded),
+                    setAll: { model.setAllMatchesSelected($0, where: isIncluded) }
+                )
+            }
+        }
+    }
+
+    private var updateList: some View {
         List(selection: $model.selectedMatchID) {
             if !model.matches.isEmpty {
                 Section {
                     ForEach($model.matches) { $match in
-                        MatchRow(match: $match)
+                        MatchRow(match: $match, mode: .update)
                             .tag(match.id)
                     }
                 } header: {
                     sectionHeader(
                         "Matched — will update the photo in place",
-                        allSelected: model.allMatchesSelected,
-                        setAll: model.setAllMatchesSelected
+                        allSelected: model.allMatchesSelected(),
+                        setAll: { model.setAllMatchesSelected($0) }
                     )
                 }
             }
@@ -157,13 +249,28 @@ struct ContentView: View {
                 Task { await model.rescan() }
             }
             .disabled(model.isCommitting)
-            Button(applyTitle) {
-                Task { await model.applySelected() }
+            switch model.mode {
+            case .update:
+                Button(applyTitle) {
+                    Task { await model.applySelected() }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(model.selectedCount + model.selectedAddCount == 0 || model.isCommitting)
+            case .removeRejects:
+                // No keyboard shortcut, so Return can't start a deletion.
+                Button(deleteTitle, role: .destructive) {
+                    Task { await model.deleteSelectedRejects() }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .disabled(model.selectedCount == 0 || model.isCommitting)
             }
-            .keyboardShortcut(.defaultAction)
-            .disabled(model.selectedCount + model.selectedAddCount == 0 || model.isCommitting)
         }
         .padding(12)
+    }
+
+    private var deleteTitle: String {
+        "Delete \(model.selectedCount) Photo\(model.selectedCount == 1 ? "" : "s")"
     }
 
     /// "Apply 3 Edits", "Add 1 Photo", or "Apply 3 Edits & Add 1 Photo".
@@ -181,12 +288,13 @@ struct ContentView: View {
 
 private struct MatchRow: View {
     @Binding var match: Match
+    let mode: ReviewMode
 
     var body: some View {
         HStack(spacing: 10) {
             Toggle("", isOn: $match.isSelected)
                 .labelsHidden()
-                .disabled(match.status == .done)
+                .disabled(match.status == .done || (mode == .removeRejects && !match.canDelete))
 
             FileThumbnailView(url: match.export.url)
             Image(systemName: "arrow.right")
@@ -198,9 +306,16 @@ private struct MatchRow: View {
                 Text(match.export.filename)
                     .fontWeight(.medium)
                     .lineLimit(1)
-                Text("\(formatBytes(match.assetFileSize)) → \(formatBytes(match.export.fileSize))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Group {
+                    switch mode {
+                    case .update:
+                        Text("\(formatBytes(match.assetFileSize)) → \(formatBytes(match.export.fileSize))")
+                    case .removeRejects:
+                        Text("In Photos: \(match.assetFilename)")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
                     confidenceBadge
                     if match.asset.isFavorite {
@@ -212,6 +327,23 @@ private struct MatchRow: View {
                         Label("Already edited", systemImage: "exclamationmark.triangle")
                             .font(.caption)
                             .foregroundStyle(.orange)
+                    }
+                }
+                if mode == .removeRejects {
+                    if !match.isExactName {
+                        Label("Names differ", systemImage: "questionmark.circle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    if !match.canDelete {
+                        Label("Photos doesn't allow deleting this", systemImage: "lock")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if match.status == .done {
+                        Label("Moved to Recently Deleted", systemImage: "trash")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 if let duplicate = match.duplicate, match.status != .done {
@@ -290,6 +422,24 @@ private struct UnmatchedRow: View {
     }
 }
 
+private struct NotFoundRow: View {
+    let item: UnmatchedExport
+
+    var body: some View {
+        HStack(spacing: 10) {
+            FileThumbnailView(url: item.export.url)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.export.filename)
+                Text(item.reason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+        .opacity(0.6)
+    }
+}
+
 private struct DuplicateLabel: View {
     let duplicate: Duplicate
 
@@ -331,6 +481,7 @@ private struct StatusIcon: View {
 
 private struct ReviewPane: View {
     let match: Match?
+    let mode: ReviewMode
     @State private var wipeFraction: CGFloat = 0.5
     @State private var newImage: NSImage?
     @State private var currentImage: NSImage?
@@ -351,14 +502,14 @@ private struct ReviewPane: View {
                             versionChip("Current in Library")
                         }
                         .overlay(alignment: .topTrailing) {
-                            versionChip("New Edit")
+                            versionChip(exportTitle)
                         }
                     } else {
                         ProgressView()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .help("Drag the divider to wipe between the current photo (left) and the new edit (right)")
+                .help("Drag the divider to wipe between the library photo (left) and the Lightroom export (right)")
 
                 infoBar(for: match)
                     .padding(.horizontal, 16)
@@ -377,6 +528,10 @@ private struct ReviewPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private var exportTitle: String {
+        mode == .update ? "New Edit" : "Lightroom Reject"
     }
 
     private func versionChip(_ title: String) -> some View {
@@ -400,7 +555,7 @@ private struct ReviewPane: View {
             Image(systemName: "arrow.right")
                 .foregroundStyle(.secondary)
             versionInfo(
-                title: "New Edit",
+                title: exportTitle,
                 name: match.export.filename,
                 dimensions: match.export.dimensionsText,
                 size: match.export.fileSize

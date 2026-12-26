@@ -13,6 +13,8 @@ struct Match: Identifiable {
     let export: ExportFile
     let asset: PHAsset
     let assetFilename: String
+    /// The base names are equal, rather than the export having a suffix.
+    let isExactName: Bool
     /// export capture date minus asset creation date, in seconds.
     let timeDelta: TimeInterval?
     /// The asset already has an edit applied in Photos (possibly a previous run of this app).
@@ -34,6 +36,22 @@ struct Match: Identifiable {
     var confidence: Confidence {
         if let delta = timeDelta, abs(delta) <= 5 { return .high }
         return .timeSkew
+    }
+
+    var canDelete: Bool { asset.canPerform(.delete) }
+
+    /// Deleting this photo needs a deliberate choice: someone may want to keep
+    /// it, or it may not be the photo that was rejected.
+    var needsReviewBeforeDeleting: Bool {
+        asset.isFavorite || hasExistingAdjustments || confidence != .high
+            || !isExactName || !canDelete
+    }
+
+    /// Whether this is a better match for the same export than another one.
+    func isBetter(than other: Match) -> Bool {
+        if confidence != other.confidence { return confidence == .high }
+        if isExactName != other.isExactName { return isExactName }
+        return abs(timeDelta ?? .infinity) < abs(other.timeDelta ?? .infinity)
     }
 }
 
@@ -88,6 +106,40 @@ enum AssetMatcher {
         return (matches, unmatched)
     }
 
+    /// Finds the library photos for exports of rejects. Only those that are
+    /// clearly the rejected photo, and that nobody has favorited or edited,
+    /// start out selected.
+    static func matchRejects(exports: [ExportFile]) -> (matches: [Match], unmatched: [UnmatchedExport]) {
+        var matches: [Match] = []
+        var unmatched: [UnmatchedExport] = []
+        var claimedAssetIDs = Set<String>()
+
+        // Shortest names first, so "dscf1234-2" can't claim the photo that
+        // "dscf1234" matches exactly.
+        for export in exports.sorted(by: { $0.baseName.count < $1.baseName.count }) {
+            if var match = bestMatch(for: export, excluding: claimedAssetIDs) {
+                claimedAssetIDs.insert(match.asset.localIdentifier)
+                match.isSelected = !match.needsReviewBeforeDeleting
+                matches.append(match)
+            } else {
+                unmatched.append(UnmatchedExport(
+                    export: export,
+                    reason: export.captureDate == nil
+                        ? "No EXIF capture date — include metadata in the Lightroom export"
+                        : "No library photo with a matching filename near this capture time",
+                    duplicate: nil
+                ))
+            }
+        }
+        func inOrder(_ a: ExportFile, _ b: ExportFile) -> Bool {
+            a.filename.localizedStandardCompare(b.filename) == .orderedAscending
+        }
+        return (
+            matches.sorted { inOrder($0.export, $1.export) },
+            unmatched.sorted { inOrder($0.export, $1.export) }
+        )
+    }
+
     private static func bestMatch(for export: ExportFile, excluding claimedAssetIDs: Set<String>) -> Match? {
         var best: Match?
         for asset in candidateAssets(for: export) where !claimedAssetIDs.contains(asset.localIdentifier) {
@@ -102,11 +154,12 @@ enum AssetMatcher {
                 export: export,
                 asset: asset,
                 assetFilename: originalFilename,
+                isExactName: export.baseName == assetBase,
                 timeDelta: delta,
                 hasExistingAdjustments: hasAdjustments(asset),
                 assetFileSize: currentFileSize(of: asset)
             )
-            if best == nil || abs(delta ?? .infinity) < abs(best?.timeDelta ?? .infinity) {
+            if best.map(candidate.isBetter(than:)) ?? true {
                 best = candidate
             }
         }

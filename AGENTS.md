@@ -21,12 +21,20 @@ many times, so for each file the app should do the right thing:
 | New photo | Adds it to Photos, with the rest of the batch as one import |
 | New edit of a photo already in Photos | Updates that photo in place |
 | Same picture as one already in Photos | Labels it and leaves it unchecked |
+| Reject, dropped on Remove Rejects | Deletes the matching photo from Photos, after review |
+
+Sometimes the camera JPEGs go into Photos first, so family can see them in the
+iCloud Shared Library, and picks and rejects are chosen in Lightroom (the
+cloud-based one, not Classic) later. Unflagged means "no decision yet", so those
+photos always stay in Photos.
 
 ## Principles
 
 - **Never lose anything in Photos.** Update photos in place so favorites, albums,
   dates, and shared library state survive, and Revert to Original still works.
-  Never delete library photos.
+  Delete library photos only through Remove Rejects, for files explicitly dropped
+  there and reviewed. Never infer a reject from a missing export. Favorites,
+  edited photos, and uncertain matches must start unchecked and labeled.
 - **Don't create duplicates.** Repeat exports from Lightroom differ in metadata,
   so compare pictures, not bytes.
 - **Good defaults, with review.** Check whatever should normally be applied, show
@@ -45,6 +53,7 @@ SwiftUI and PhotoKit, macOS 15+, sandboxed. In `PhotoUpdater/`:
 - `PictureComparer.swift`: decides whether two files show the same picture
 - `EditCommitter.swift`: applies an export to an existing photo as an edit
 - `LibraryImporter.swift`: adds new photos as one import
+- `RejectRemover.swift`: deletes the library photos that match rejects
 - `AppModel.swift`, `ContentView.swift`: app state and UI
 
 `project.yml` is the source of truth for the Xcode project. The `.xcodeproj`,
